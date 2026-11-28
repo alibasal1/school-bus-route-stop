@@ -18,6 +18,7 @@ const { badRequest, notFound, asyncHandler } = require('../middleware/errors');
 const { cacheControl } = require('../middleware/security');
 const { today } = require('../lib/dates');
 const events = require('../services/events');
+const { runDailyGeneration } = require('../jobs/dailyGenerate');
 
 /** Rejects a body that is not a JSON object, which would make every field undefined. */
 function body(req) {
@@ -448,24 +449,8 @@ const generateTrips = asyncHandler(async (req, res) => {
 // write. It also sweeps any event whose SQS send failed earlier, so a queue
 // that was briefly unreachable does not cost anyone their alert.
 const cronGenerateTrips = asyncHandler(async (req, res) => {
-  const result = await service.generateTrips({ dryRun: false, userId: null });
-  const sweep = await events.retryUnsent({ limit: 50 });
-
-  // One line per run, so a scheduled job that has quietly stopped working
-  // is visible in CloudWatch without anyone opening the app.
-  console.log(
-    JSON.stringify({
-      level: 'info',
-      msg: 'scheduled trip generation',
-      request_id: res.locals.requestId,
-      planned: result.summary.planned,
-      created: result.created,
-      events_retried: sweep.retried,
-      events_delivered: sweep.delivered
-    })
-  );
-
-  res.status(200).json({ created: result.created, summary: result.summary, events: sweep });
+  const result = await runDailyGeneration({ requestId: res.locals.requestId, source: 'http' });
+  res.status(200).json(result);
   await audit(req, res, 'trip.generate.scheduled', 'route', 'all');
 });
 

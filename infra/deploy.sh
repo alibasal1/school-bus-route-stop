@@ -13,7 +13,7 @@
 # resources, which start with "favorites-alerts-".
 #
 # AWS services used by this component: DynamoDB, Lambda, API Gateway, SQS
-# (sender), EventBridge, CloudWatch Logs, IAM. That is seven.
+# (sender), EventBridge, CloudWatch Logs, IAM, Secrets Manager. That is eight.
 # =============================================================================
 
 set -euo pipefail
@@ -121,7 +121,56 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-say "2/8  IAM role and a least-privilege policy"
+say "2/8  Secrets Manager: the secret ${PREFIX}/app"
+
+# Always created or updated, so INTERNAL_API_KEY is never a plain value in
+# the Lambda environment or the EventBridge input. The Lambda gets only the
+# name (SECRET_ID) and reads the value at cold start (config/secrets.js).
+# In the secret:
+#   INTERNAL_API_KEY       always. Generated here if it is not set.
+#   TURNSTILE_SECRET_KEY   only if it is set.
+# No value is ever printed. The JSON goes through a file that only this user
+# can read, in dist/ (git ignores it), and is deleted right after.
+SECRET_NAME="${PREFIX}/app"
+if [ -z "${INTERNAL_API_KEY:-}" ]; then
+  INTERNAL_API_KEY="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+fi
+export INTERNAL_API_KEY
+
+mkdir -p dist
+SECRET_FILE="dist/${PREFIX}-secret.json"
+( umask 077; node -e '
+    const out = { INTERNAL_API_KEY: process.env.INTERNAL_API_KEY };
+    if (process.env.TURNSTILE_SECRET_KEY) out.TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY;
+    require("fs").writeFileSync(process.argv[1], JSON.stringify(out));
+  ' "$SECRET_FILE" )
+trap 'rm -f "$SECRET_FILE"' EXIT
+
+if aws secretsmanager describe-secret --secret-id "$SECRET_NAME" >/dev/null 2>&1; then
+  aws secretsmanager put-secret-value --secret-id "$SECRET_NAME" \
+    --secret-string "file://${SECRET_FILE}" >/dev/null
+  echo "    secret $SECRET_NAME updated"
+else
+  aws secretsmanager create-secret --name "$SECRET_NAME" \
+    --description "Route & Stop: INTERNAL_API_KEY, and TURNSTILE_SECRET_KEY when set" \
+    --secret-string "file://${SECRET_FILE}" >/dev/null
+  echo "    secret $SECRET_NAME created"
+fi
+rm -f "$SECRET_FILE"
+if [ -n "${TURNSTILE_SECRET_KEY:-}" ]; then
+  echo "    fields: INTERNAL_API_KEY, TURNSTILE_SECRET_KEY (values not shown)"
+else
+  echo "    fields: INTERNAL_API_KEY (no Turnstile key set, so Turnstile is skipped)"
+fi
+# The values are not needed after this point.
+unset INTERNAL_API_KEY TURNSTILE_SECRET_KEY
+
+# The exact ARN, for the IAM policy. Real AWS adds a random suffix to it.
+SECRET_ARN=$(aws secretsmanager describe-secret --secret-id "$SECRET_NAME" --query ARN --output text)
+SECRET_ID="$SECRET_NAME"
+
+# -----------------------------------------------------------------------------
+say "3/8  IAM role and a least-privilege policy"
 
 # The policy files go in dist/ (git ignores it) with a relative path, because
 # the Windows aws program cannot read the /tmp folder of Git Bash.
@@ -136,8 +185,8 @@ cat > dist/${PREFIX}-trust.json <<JSON
 JSON
 
 # Each statement names its tables. Note the split: write on the tables this
-# service owns, read only on Users and Sessions, and send only to Ali's one
-# queue. No "*" resource anywhere except the log-stream wildcard inside our
+# service owns, read only on Users and Sessions, send only to Ali's one
+# queue, and read only our one secret. No "*" resource anywhere except the log-stream wildcard inside our
 # own log group, which is how CloudWatch names streams.
 cat > dist/${PREFIX}-policy.json <<JSON
 {
@@ -183,6 +232,12 @@ cat > dist/${PREFIX}-policy.json <<JSON
       "Resource": "${ALERTS_QUEUE_ARN}"
     },
     {
+      "Sid": "ReadOwnSecretOnly",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "${SECRET_ARN}"
+    },
+    {
       "Sid": "OwnLogsOnly",
       "Effect": "Allow",
       "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
@@ -203,40 +258,10 @@ fi
 # put-role-policy overwrites, so a re-run always applies the current policy.
 aws iam put-role-policy --role-name "$ROLE" --policy-name "$POLICY" \
   --policy-document file://dist/${PREFIX}-policy.json
-echo "    policy $POLICY applied (write own tables, read Users/Sessions, send to one queue)"
+echo "    policy $POLICY applied (write own tables, read Users/Sessions, send to one queue, read one secret)"
 
 ROLE_ARN="arn:aws:iam::${ACCOUNT}:role/${ROLE}"
 rm -f dist/${PREFIX}-trust.json dist/${PREFIX}-policy.json
-
-# -----------------------------------------------------------------------------
-say "3/8  Optional: secrets"
-
-# Only if something secret exists to store. The service runs without this:
-# Turnstile is skipped when its key is absent, and the internal key is
-# generated below if it was not provided.
-INTERNAL_API_KEY="${INTERNAL_API_KEY:-$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')}"
-
-if [ -n "${TURNSTILE_SECRET_KEY:-}" ]; then
-  SECRET_FILE=$(mktemp); chmod 600 "$SECRET_FILE"
-  node -e '
-    const out = { INTERNAL_API_KEY: process.env.INTERNAL_API_KEY };
-    if (process.env.TURNSTILE_SECRET_KEY) out.TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY;
-    require("fs").writeFileSync(process.argv[1], JSON.stringify(out));
-  ' "$SECRET_FILE"
-  if aws secretsmanager describe-secret --secret-id "${PREFIX}/app" >/dev/null 2>&1; then
-    aws secretsmanager put-secret-value --secret-id "${PREFIX}/app" \
-      --secret-string "file://${SECRET_FILE}" >/dev/null
-  else
-    aws secretsmanager create-secret --name "${PREFIX}/app" \
-      --secret-string "file://${SECRET_FILE}" >/dev/null
-  fi
-  rm -f "$SECRET_FILE"
-  SECRET_ID="${PREFIX}/app"
-  echo "    secret ${PREFIX}/app stored"
-else
-  SECRET_ID=""
-  echo "    no Turnstile key set, so no secret created (Turnstile will be skipped)"
-fi
 
 # -----------------------------------------------------------------------------
 say "4/8  Building the deployment package"
@@ -252,9 +277,8 @@ CORS_ORIGINS="${CORS_ORIGINS:-http://localhost:5173}"
 
 # AWS_ENDPOINT_URL is what makes the SDK inside the function talk to Floci
 # rather than real AWS. On real AWS it is simply left out.
-# SECRET_ID is added only when it is set: an empty value breaks the --environment
-# shorthand ("Expected: ',', received: 'EOF'").
-ENV_VARS="Variables={NODE_ENV=production,CORS_ORIGINS=${CORS_ORIGINS},AWS_ENDPOINT_URL=http://host.docker.internal:4566,ALERTS_QUEUE_URL=${ALERTS_QUEUE_URL},INTERNAL_API_KEY=${INTERNAL_API_KEY}${SECRET_ID:+,SECRET_ID=${SECRET_ID}}}"
+# SECRET_ID is only the name of the secret. No key value is in the environment.
+ENV_VARS="Variables={NODE_ENV=production,CORS_ORIGINS=${CORS_ORIGINS},AWS_ENDPOINT_URL=http://host.docker.internal:4566,ALERTS_QUEUE_URL=${ALERTS_QUEUE_URL},SECRET_ID=${SECRET_ID}}"
 
 if aws lambda get-function --function-name "$API_FN" >/dev/null 2>&1; then
   aws lambda update-function-code --function-name "$API_FN" \
@@ -344,20 +368,12 @@ say "7/8  EventBridge: daily trip generation"
 aws events put-rule --name "${PREFIX}-daily-generate" \
   --schedule-expression "cron(0 2 * * ? *)" >/dev/null
 
-# EventBridge on Floci cannot call an HTTP address, so it invokes the
-# function with an event shaped like an API Gateway GET. The same handler
-# understands it, so there is no second code path to keep working.
-GEN_EVENT=$(INTERNAL_API_KEY="$INTERNAL_API_KEY" node -e '
-  console.log(JSON.stringify(JSON.stringify({
-    version: "2.0",
-    routeKey: "GET /api/internal/cron/generate",
-    rawPath: "/api/internal/cron/generate",
-    rawQueryString: "",
-    headers: { "x-internal-key": process.env.INTERNAL_API_KEY },
-    requestContext: { http: { method: "GET", path: "/api/internal/cron/generate", sourceIp: "127.0.0.1" } },
-    isBase64Encoded: false
-  })));
-')
+# EventBridge invokes the function directly with its own scheduled event
+# (source "aws.events"). lambda.js sees that source and runs the trip job.
+# No key is in the input: only this rule may invoke the function (the
+# add-permission below), and API Gateway can never send source "aws.events".
+GEN_EVENT='{"source":"aws.events","detail-type":"Scheduled Event","detail":{"job":"daily-generate"}}'
+GEN_INPUT=$(node -e 'console.log(JSON.stringify(process.argv[1]))' "$GEN_EVENT")
 
 try aws lambda add-permission --function-name "$API_FN" \
   --statement-id events-invoke-generate --action lambda:InvokeFunction \
@@ -365,7 +381,7 @@ try aws lambda add-permission --function-name "$API_FN" \
   --source-arn "arn:aws:events:${REGION}:${ACCOUNT}:rule/${PREFIX}-daily-generate" || true
 
 aws events put-targets --rule "${PREFIX}-daily-generate" \
-  --targets "Id=1,Arn=arn:aws:lambda:${REGION}:${ACCOUNT}:function:${API_FN},Input=${GEN_EVENT}" >/dev/null
+  --targets "Id=1,Arn=arn:aws:lambda:${REGION}:${ACCOUNT}:function:${API_FN},Input=${GEN_INPUT}" >/dev/null
 echo "    rule ${PREFIX}-daily-generate, every day 02:00"
 
 # -----------------------------------------------------------------------------

@@ -25,7 +25,7 @@ const OUT_FILE = path.join(OUT_DIR, 'route-stop-api.zip');
 
 // Everything the function needs at run time, and nothing else.
 const INCLUDE_FILES = ['lambda.js', 'app.js', 'package.json'];
-const INCLUDE_DIRS = ['routes', 'controllers', 'services', 'middleware', 'lib', 'db', 'config'];
+const INCLUDE_DIRS = ['routes', 'controllers', 'services', 'middleware', 'lib', 'db', 'config', 'jobs'];
 
 // Checked against every path, at every depth. The .env rules are the
 // important ones: a secret in the zip is a secret uploaded to AWS and
