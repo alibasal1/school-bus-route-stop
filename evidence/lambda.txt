@@ -9,12 +9,12 @@ $ aws lambda get-function --function-name route-stop-api --query 'Configuration.
     "State": "Active"
 }
 
-$ aws lambda get-function-configuration --function-name route-stop-api --query 'keys(Environment.Variables)' --profile floci
-[
-    "NODE_ENV",
-    "CORS_ORIGINS",
-    "AWS_ENDPOINT_URL",
-    "ALERTS_QUEUE_URL",
-    "INTERNAL_API_KEY"
-]
+$ aws lambda get-function-configuration --function-name route-stop-api --query 'Environment.Variables' --profile floci
+{
+    "NODE_ENV": "production",
+    "CORS_ORIGINS": "http://localhost:5173",
+    "AWS_ENDPOINT_URL": "http://host.docker.internal:4566",
+    "ALERTS_QUEUE_URL": "http://localhost:4566/000000000000/favorites-alerts-queue",
+    "SECRET_ID": "route-stop/app"
+}
 

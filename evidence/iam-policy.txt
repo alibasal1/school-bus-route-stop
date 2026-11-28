@@ -56,6 +56,12 @@ $ aws iam get-role-policy --role-name route-stop-api-role --policy-name route-st
             "Resource": "arn:aws:sqs:us-east-1:000000000000:favorites-alerts-queue"
         },
         {
+            "Sid": "ReadOwnSecretOnly",
+            "Effect": "Allow",
+            "Action": "secretsmanager:GetSecretValue",
+            "Resource": "arn:aws:secretsmanager:us-east-1:000000000000:secret:route-stop/app-KYZ8YM"
+        },
+        {
             "Sid": "OwnLogsOnly",
             "Effect": "Allow",
             "Action": [

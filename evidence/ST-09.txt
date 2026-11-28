@@ -1,13 +1,55 @@
-# ST-09: No secrets in the Lambda env, the git history or the logs
-# API: http://b92afbc138.execute-api.localhost.floci.io:4566
-# Run: 2026-11-27T04:46:18Z
+# ST-09: No secrets in the Lambda env, the EventBridge input, git or the logs
+# API: http://88e6b61c6b.execute-api.localhost.floci.io:4566
+# Run: 2026-11-28T14:36:00Z
 
-Lambda environment, names only (values are not printed):
-$ aws lambda get-function-configuration --function-name route-stop-api --query "keys(Environment.Variables)" --output text
-NODE_ENV	CORS_ORIGINS	AWS_ENDPOINT_URL	ALERTS_QUEUE_URL	INTERNAL_API_KEY
+1. Lambda environment, full (names and values). Only the NAME of the secret is there:
+$ aws lambda get-function-configuration --function-name route-stop-api --query "Environment.Variables" --output json
+{
+    "NODE_ENV": "production",
+    "CORS_ORIGINS": "http://localhost:5173",
+    "AWS_ENDPOINT_URL": "http://host.docker.internal:4566",
+    "ALERTS_QUEUE_URL": "http://localhost:4566/000000000000/favorites-alerts-queue",
+    "SECRET_ID": "route-stop/app"
+}
 
 
-Git history: lines that look like a key, a token or a password (count only):
+$ aws lambda get-function-configuration --function-name route-stop-api --query "Environment.Variables" --output text | grep -c INTERNAL_API_KEY || true
+0
+
+
+2. The secret exists (metadata only; the value is never read here):
+$ aws secretsmanager describe-secret --secret-id route-stop/app --query "{Name:Name,ARN:ARN,Description:Description}" --output json
+{
+    "Name": "route-stop/app",
+    "ARN": "arn:aws:secretsmanager:us-east-1:000000000000:secret:route-stop/app-KYZ8YM",
+    "Description": "Route & Stop: INTERNAL_API_KEY, and TURNSTILE_SECRET_KEY when set"
+}
+
+
+3. The Lambda may read only that one secret:
+$ aws iam get-role-policy --role-name route-stop-api-role --policy-name route-stop-api-policy --query "PolicyDocument.Statement[?Sid==\`ReadOwnSecretOnly\`]" --output json
+[
+    {
+        "Sid": "ReadOwnSecretOnly",
+        "Effect": "Allow",
+        "Action": "secretsmanager:GetSecretValue",
+        "Resource": "arn:aws:secretsmanager:us-east-1:000000000000:secret:route-stop/app-KYZ8YM"
+    }
+]
+
+
+4. EventBridge target input: no key, only the scheduled event:
+$ aws events list-targets-by-rule --rule route-stop-daily-generate --query "Targets[0].Input" --output text
+{"source":"aws.events","detail-type":"Scheduled Event","detail":{"job":"daily-generate"}}
+
+
+5. The scheduled job still runs without a key (the same call EventBridge makes):
+$ aws lambda invoke --function-name route-stop-api --cli-binary-format raw-in-base64-out --payload "{\"source\":\"aws.events\",\"detail-type\":\"Scheduled Event\",\"detail\":{\"job\":\"daily-generate\"}}" dist/invoke-out.json --query StatusCode --output text; cat dist/invoke-out.json; echo; rm -f dist/invoke-out.json
+200
+{"created":0,"summary":{"schedules":4,"planned":0,"skipped":4,"skipped_by_reason":{"trip_already_exists":4},"created":0},"events":{"retried":0,"delivered":0}}
+
+
+6. Git history: lines that look like a key, a token or a password (count only):
 $ git log -p --all | grep -ciE "(aws_secret_access_key|api[_-]?key|secret[_-]?key|password|token)[\"' ]*[:=][\"' ]*[A-Za-z0-9/+]{20,}" || true
 0
 
@@ -16,22 +58,22 @@ $ git log --all --name-only --format= | grep -iE "(^|/)\.env$|\.test-tokens|\.pe
 0
 
 
-Logs: does any test token appear in the log group? (count only)
-$ aws logs filter-log-events --log-group-name /aws/lambda/route-stop-api --query "events[].message" --output text > /tmp/rs-logs.txt 2>/dev/null || aws logs filter-log-events --log-group-name /aws/lambda/route-stop-api --query "events[].message" --output text > rs-logs.tmp; f=$( [ -s rs-logs.tmp ] && echo rs-logs.tmp || echo /tmp/rs-logs.txt ); echo "log lines: $(wc -l < $f)"; echo "parent1 token found: $(grep -c "$PARENT1_TOKEN" $f)"; echo "admin token found: $(grep -c "$ADMIN_TOKEN" $f)"; echo "Bearer found: $(grep -ci "bearer [0-9a-f]\{20,\}" $f)"; rm -f rs-logs.tmp /tmp/rs-logs.txt
-log lines: 1
+7. Logs: any test token, Bearer value or 64-character hex value (a key looks like that)? (counts only)
+$ aws logs filter-log-events --log-group-name /aws/lambda/route-stop-api --query "events[].message" --output json > dist/rs-logs.tmp; echo "log events: $(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(\"dist/rs-logs.tmp\",\"utf8\")).length)")"; echo "parent1 token found: $(grep -c "$PARENT1_TOKEN" dist/rs-logs.tmp)"; echo "admin token found: $(grep -c "$ADMIN_TOKEN" dist/rs-logs.tmp)"; echo "Bearer found: $(grep -ci "bearer [0-9a-f]\{20,\}" dist/rs-logs.tmp)"; echo "64-hex values found: $(grep -cE "[0-9a-f]{64}" dist/rs-logs.tmp)"; rm -f dist/rs-logs.tmp
+log events: 37
 parent1 token found: 0
 admin token found: 0
 Bearer found: 0
+64-hex values found: 0
 
 
-(The "log lines" count is 1 because --output text puts all messages on one line; the token searches
-still look through every message.)
 ---------------------------------------------------------------
-RESULT: PARTIAL FAIL.
+RESULT: PASS (was PARTIAL FAIL on 27 Nov).
+- Lambda environment: PASS. Only SECRET_ID (the name route-stop/app) is there. INTERNAL_API_KEY is gone.
+- Secrets Manager: the secret route-stop/app is always created by infra/deploy.sh. It holds
+  INTERNAL_API_KEY (and TURNSTILE_SECRET_KEY only when one is set). The value was never read here.
+- IAM: the role may call secretsmanager:GetSecretValue on that one secret ARN only.
+- EventBridge input: PASS. No key. The Lambda sees source "aws.events" and runs the job directly.
+- The scheduled job still works: the invoke returned 200 (0 new trips, because today's 4 already exist).
 - Git history: PASS. No key, token or password pattern, and no .env or token file was ever committed.
-- Logs: PASS. No test token and no Bearer value in the log group.
-- Lambda environment: FAIL. INTERNAL_API_KEY is stored as a plain value in the Lambda settings
-  (infra/deploy.sh, step 5), and the same key is inside the EventBridge target Input (step 7).
-  Anyone who can read the function settings can read it. The value is not printed here.
-  Fix to do: keep it in Secrets Manager (config/secrets.js already loads SECRET_ID at cold start)
-  and leave only SECRET_ID in the environment.
+- Logs: PASS. No test token, no Bearer value and no 64-character hex value in 37 log events.
