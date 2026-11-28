@@ -18,7 +18,7 @@ const { TABLES, scanAll, deleteItem } = require('../db/dynamo');
 
 const CONFIRMED = process.argv.includes('--yes');
 
-// Table and the name of its key attribute. Users and Sessions are
+// Table and its key attribute(s). Users and Sessions are
 // deliberately absent: this service may read them and nothing more.
 const OWNED = [
   { table: TABLES.ROUTES, key: 'id' },
@@ -26,6 +26,7 @@ const OWNED = [
   { table: TABLES.BUSES, key: 'id' },
   { table: TABLES.SCHEDULES, key: 'id' },
   { table: TABLES.TRIPS, key: 'id' },
+  { table: TABLES.TRIP_STOPS, key: ['trip_id', 'stop_id'] },
   { table: TABLES.EVENTS, key: 'event_id' },
 ];
 
@@ -51,7 +52,8 @@ async function main() {
 
     if (CONFIRMED) {
       for (const item of items) {
-        await deleteItem(table, { [key]: item[key] });
+        const names = Array.isArray(key) ? key : [key];
+        await deleteItem(table, Object.fromEntries(names.map((name) => [name, item[name]])));
       }
     }
   }

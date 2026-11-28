@@ -81,6 +81,38 @@ docs/           architecture, contract, test plan, threat model, events
 evidence/       test output and screenshots
 ```
 
+## Run it yourself
+
+For examiners: these steps run this service alone on your PC. On Windows use Git Bash.
+
+1. **Install the tools:** Node.js 20 or newer, Docker Desktop, the AWS CLI v2, and Floci
+   (a local copy of AWS on port 4566). Make an AWS CLI profile for Floci (Floci accepts
+   these dummy keys; never use real AWS keys here) and start Floci:
+   ```
+   aws configure set aws_access_key_id test --profile floci
+   aws configure set aws_secret_access_key test --profile floci
+   aws configure set region us-east-1 --profile floci
+   aws configure set endpoint_url http://localhost:4566 --profile floci
+   docker network create floci_default
+   MSYS_NO_PATHCONV=1 docker run -d --name floci-floci-1 --network floci_default -p 4566:4566 \
+     -v /var/run/docker.sock:/var/run/docker.sock floci/floci:latest
+   ```
+2. **Settings:** `cp .env.example .env`, then fill it in. Each line has a comment; the
+   defaults work on Floci.
+3. **Deploy:** `npm install`, then `export AWS_PROFILE=floci MSYS_NO_PATHCONV=1` and
+   `bash infra/deploy.sh`. It builds every AWS part on Floci, makes the internal key in
+   Secrets Manager, and prints the API address. Open `<address>/api/health`.
+4. **Seed data:** `npm run seed` (2 routes, 6 stops, 2 buses, 4 trips and their stop
+   times), then `node scripts/make-test-sessions.js` (test logins; the tokens go to
+   `.test-tokens.local`, which git ignores). `node scripts/cleanup-test-data.js --yes`
+   removes only the demo items.
+5. **Tests:** `npm test` (unit tests and Jest API tests, no Floci needed).
+6. **The whole app** (frontend plus all three services): follow "Run the whole app" in
+   [school-bus-frontend](https://github.com/alibasal1/school-bus-frontend#run-the-whole-app).
+
+In Git Bash, put `MSYS_NO_PATHCONV=1` before AWS CLI commands with a path that starts
+with `/` (for example `MSYS_NO_PATHCONV=1 aws logs tail /aws/lambda/route-stop-api`).
+
 ## Run it
 
 ```bash

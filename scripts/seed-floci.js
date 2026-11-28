@@ -3,8 +3,8 @@
 //
 //   npm run seed
 //
-// Two routes with three stops each, a bus for each, a schedule, and today's
-// trips. Everything it writes carries demo: true, so cleanup-test-data.js
+// Two routes with three stops each, a bus for each, a schedule, today's
+// trips, and the planned stop times of every trip (TripStops). Everything it writes carries demo: true, so cleanup-test-data.js
 // can remove exactly what this put there and nothing else.
 //
 // Safe to run again: the ids are fixed, so a second run overwrites the same
@@ -13,6 +13,7 @@
 require('dotenv').config({ quiet: true });
 
 const { TABLES, putItem } = require('../db/dynamo');
+const { buildTripStops } = require('../lib/demoTripStops');
 
 const nowIso = () => new Date().toISOString();
 const today = () => new Date().toISOString().slice(0, 10);
@@ -83,10 +84,10 @@ async function main() {
 
   // Trips use Ahmed's design: one per route per run type, with
   // cancelled_date set only when a single day is called off.
-  let trips = 0;
+  const trips = [];
   for (const route of ROUTES) {
     for (const runType of ['morning', 'afternoon']) {
-      await putItem(TABLES.TRIPS, {
+      const trip = {
         id: `trip:${route.id}:${runType}`,
         route_id: route.id,
         bus_id: BUSES.find((bus) => bus.route_id === route.id)?.id ?? null,
@@ -96,11 +97,21 @@ async function main() {
         source: 'seed',
         demo: true,
         created_at: nowIso(),
-      });
-      trips += 1;
+      };
+      await putItem(TABLES.TRIPS, trip);
+      trips.push(trip);
     }
   }
-  console.log(`  ${trips} trips`);
+  console.log(`  ${trips.length} trips`);
+
+  // Planned stop times (Ahmed's TripStops format), 10 minutes per stop:
+  // morning runs from 07:00, afternoon runs from 14:00. Without these the
+  // Schedule page and Ali's "next bus" have nothing to show.
+  const tripStops = buildTripStops(trips, STOPS);
+  for (const row of tripStops) {
+    await putItem(TABLES.TRIP_STOPS, { ...row, demo: true, updated_at: nowIso() });
+  }
+  console.log(`  ${tripStops.length} trip stop times`);
 
   console.log('\nDone. Try:  curl $API/api/routes -H "Authorization: Bearer <token>"');
 }
