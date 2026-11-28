@@ -5,7 +5,7 @@ School Bus Route Tracker — Team 14 (Lab Group A-2), 26CSCN29H.
 **Service:** Route & Stop
 **Owner:** Yahia Wael (247330)
 **Runs on:** Floci (DynamoDB, Lambda, API Gateway, SQS, EventBridge,
-CloudWatch, IAM). Not Vercel, not Neon.
+CloudWatch, IAM, Secrets Manager). Not Vercel, not Neon.
 
 The Neon and Vercel version is kept on the `neon-version` branch.
 
@@ -70,7 +70,8 @@ services/       all DynamoDB access, plus the SQS sender. Never sees req.
 lib/            pure logic: planning, resequencing, validation, dates
 middleware/     auth, rate limit, Turnstile, idempotency, logging, errors
 db/dynamo.js    one Document client, paginated reads
-config/         secrets, when Secrets Manager is in use
+config/         reads the secret route-stop/app at cold start (fails closed)
+jobs/           the daily trip job, run by EventBridge or the cron route
 infra/          deploy.sh, one command for the whole stack
 scripts/        zip, seed, cleanup, test sessions
 tests/unit      50 tests, no AWS
@@ -102,7 +103,7 @@ node scripts/make-test-sessions.js
 Detail, including what to do when something fails:
 [`infra/README.md`](infra/README.md).
 
-## The seven AWS services
+## The eight AWS services
 
 | Service | What it does here |
 |---|---|
@@ -110,9 +111,10 @@ Detail, including what to do when something fails:
 | **API Gateway** | the public address. Only this service's routes, plus OPTIONS. Throttling 10 rps, burst 20 |
 | **DynamoDB** | the data. Ahmed's table design, shared by the three services |
 | **SQS** (sender) | trip events to Ali's queue, so a cancellation reaches parents even if his service is down |
-| **EventBridge** | a daily rule that generates trips and resends any event whose send failed |
+| **EventBridge** | a daily rule that generates trips and resends any event whose send failed. Its input has no key: the Lambda runs the job when `source` is `aws.events` |
 | **CloudWatch Logs** | one JSON line per request, a metric filter on the SECURITY lines, and an alarm |
-| **IAM** | least privilege: write own tables, read-only Users and Sessions, send to one queue |
+| **IAM** | least privilege: write own tables, read-only Users and Sessions, send to one queue, read one secret |
+| **Secrets Manager** | the secret `route-stop/app` holds `INTERNAL_API_KEY` (and the Turnstile key when set). The Lambda gets only its name |
 
 ## Endpoints
 

@@ -57,7 +57,7 @@ Details: `docs/security-tests.md` and `evidence/ST-01.txt` to `ST-11.txt`.
 | ST-06 | Wrong content type, 415 | Pass |
 | ST-07 | Rate limit 429 with Retry-After, fake X-Forwarded-For | Partial pass |
 | ST-08 | Security headers | Pass |
-| ST-09 | No secrets in Lambda env, git, logs | Partial fail |
+| ST-09 | No secrets in Lambda env, git, logs | Pass since 28 Nov (was partial fail) |
 | ST-10 | Internal endpoint, wrong key, 401 | Pass |
 | ST-11 | SECURITY lines and the alarm | Pass after fix (bug 6) |
 
@@ -65,9 +65,10 @@ Details: `docs/security-tests.md` and `evidence/ST-01.txt` to `ST-11.txt`.
 is per user). But the count is in memory per Lambda copy, so on Floci the first 130 requests
 got no 429. Floci does not enforce the API Gateway throttle either.
 
-**ST-09 (still open):** `INTERNAL_API_KEY` is a plain value in the Lambda environment and in the
-EventBridge target input. The fix: store it in Secrets Manager. `config/secrets.js` already loads
-it from the secret in `SECRET_ID`, so only `infra/deploy.sh` has to change. Be ready to explain this.
+**ST-09 (fixed on 28 Nov, see docs/security-tests.md):** before the fix, `INTERNAL_API_KEY` was a
+plain value in the Lambda environment and in the EventBridge target input. Now it is only in the
+secret `route-stop/app`, the Lambda gets only `SECRET_ID`, and the EventBridge input has no key:
+`lambda.js` runs the job when `event.source` is `aws.events`. Be ready to explain this.
 
 ## 5. Joint cancel test (your service and Ali's)
 
@@ -115,4 +116,5 @@ answered 503, the page shows "Failed to fetch"). No frontend file was changed.
   expected with `http.setResponseCallback(http.expectedStatuses(200, 429))`.
 - **Why is the rate limit weak on Floci?** In-memory count per Lambda copy, and Floci does not
   enforce API Gateway throttling.
-- **What is still open?** ST-09: move `INTERNAL_API_KEY` to Secrets Manager.
+- **What was the last open item?** ST-09. Since 28 Nov `INTERNAL_API_KEY` is only in Secrets Manager
+  (`route-stop/app`), the Lambda gets only `SECRET_ID`, and the EventBridge input has no key.

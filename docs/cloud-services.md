@@ -17,8 +17,9 @@ the threats are in [threat-model.md](threat-model.md).
 | EventBridge | automation | daily trip generation and the event sweep |
 | CloudWatch Logs | operations | SECURITY metric filter and an alarm |
 | IAM | security | least privilege, the blast radius |
+| Secrets Manager | security | the internal key out of the Lambda settings |
 
-Seven, where three are required.
+Eight, where three are required.
 
 ---
 
@@ -79,16 +80,20 @@ read it, delete from it, or touch any other queue.
 A daily rule that calls trip generation and sweeps any event whose send
 failed. Replaces the Vercel cron.
 
-On Floci the rule cannot call an HTTP address, so it invokes the function
-with an event shaped like an API Gateway GET. The same handler understands
-it, so there is no second code path to keep working.
+The rule invokes the function directly with the normal scheduled event
+(`"source": "aws.events"`). `lambda.js` sees that source and runs the job
+in `jobs/dailyGenerate.js`. **There is no key in the event.** Only this rule
+may invoke the function (`lambda add-permission`), and a request through API
+Gateway can never carry `source: aws.events`, because the gateway builds the
+event itself. The HTTP route `/api/internal/cron/generate` still exists and
+still needs the key.
 
 ## 6. CloudWatch Logs
 
 One JSON line per request, and a `SECURITY` line for every refusal. JSON
 rather than sentences because these can be filtered and alerted on: *every
 401 in the last hour*, *p95 by path*. `infra/deploy.sh` adds a metric filter
-on `{ $.event = "SECURITY" }` and an alarm above 20 in five minutes, so a
+on the text `SECURITY` and an alarm above 20 in five minutes, so a
 flood becomes a number on a graph rather than a line nobody reads.
 
 Never logged: bodies, Authorization headers, tokens, query strings.
@@ -101,6 +106,7 @@ naming its resources:
 - write on the tables this service owns
 - **read only** on `Users` and `Sessions`
 - `sqs:SendMessage` on one queue ARN
+- `secretsmanager:GetSecretValue` on the one secret ARN `route-stop/app`
 - logs in one log group
 
 No `"*"` resource. A fully compromised function cannot create a user, grant
@@ -112,8 +118,36 @@ it. Real AWS checks both. Floci stores them without enforcing, so a policy
 that is too narrow passes on Floci and fails on a real account. Worth saying
 in the demo.
 
+## 8. Secrets Manager
+
+**Now really used.** `infra/deploy.sh` always creates or updates the secret
+`route-stop/app`. Before 28 Nov it was made only when a Turnstile key was
+set, so on Floci it never existed and the internal key sat in plain sight in
+the Lambda settings and the EventBridge input (ST-09 partial fail).
+
+What is in it:
+
+| Field | When |
+|---|---|
+| `INTERNAL_API_KEY` | always. Generated with `crypto.randomBytes(32)` if not given |
+| `TURNSTILE_SECRET_KEY` | only when one is set at deploy time |
+
+How it is used:
+
+- The Lambda environment holds only `SECRET_ID=route-stop/app`, the name.
+- `config/secrets.js` reads it once at cold start and copies only those two
+  fields into the process. Nothing it reads is logged.
+- **Fail closed:** if the read fails, no key is set. The internal endpoint
+  answers 503 and the cron route 401, never 200 (ST-10).
+- The value is never printed by the deploy script, and the evidence uses
+  `describe-secret` only, never `get-secret-value`.
+
+Why not a plain environment variable (Lecture 7): reading the secret needs a
+second permission on that one secret, the value can be changed in one place,
+and every read is recorded.
+
 ## Cost
 
 Floci is free and local. On real AWS all of this sits inside the free tier
 at this size: a few thousand Lambda invocations, on-demand DynamoDB with a
-few hundred items, and one queue.
+few hundred items, one queue and one secret (a secret costs a few cents a month on real AWS).

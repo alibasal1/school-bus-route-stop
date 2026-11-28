@@ -16,7 +16,7 @@ that proves it works**. A control nobody tested is a claim, not a control.
 | Timetable data | Families plan their morning around it | A child is sent to a stop with no bus |
 | Session tokens | Impersonation of an admin | Anything an admin can do |
 | The Lambda's IAM role | Reaches every table the policy allows | Whole-database damage |
-| `INTERNAL_API_KEY` | Opens `/api/internal/*` | Forged generation runs |
+| `INTERNAL_API_KEY` (in Secrets Manager, `route-stop/app`) | Opens `/api/internal/*` | Forged generation runs, forced resends |
 | Availability | One shared Floci for three services | The whole app is down for the demo |
 | The alert path to Ali | Parents only learn of a cancellation this way | Children wait at the kerb |
 
@@ -171,8 +171,27 @@ matching `.env` would be included. With DynamoDB there is no connection
 string at all: access comes from the IAM role, which is the strongest
 version of this control, because there is no secret to leak.
 
-**Tests:** ST-08 — `git grep` for secrets, the Lambda's environment read
-back, and the log group checked for tokens.
+**The internal key (`INTERNAL_API_KEY`).** Until 28 Nov it was a plain value
+in the Lambda environment and in the EventBridge target input, so anyone who
+could read the function settings or the rule could call `/api/internal/*`
+(ST-09 partial fail). Now:
+
+- It lives only in Secrets Manager, secret `route-stop/app`, which
+  `infra/deploy.sh` always creates. The Lambda environment holds the name
+  `SECRET_ID`, not the value.
+- Reading it needs `secretsmanager:GetSecretValue` on that one ARN. The
+  Lambda role has that and nothing wider.
+- The EventBridge input carries no key. The schedule is recognised by
+  `event.source === "aws.events"`, which a client cannot set through API
+  Gateway. Only the rule may invoke the function that way.
+- `config/secrets.js` fails closed: if the secret cannot be read, no key is
+  set, and the internal endpoints answer 503 or 401.
+- Remaining risk: whoever can read the secret (an admin of the account) can
+  read the key. Rotation is one `put-secret-value` and a redeploy.
+
+**Tests:** ST-09 (Lambda env, EventBridge input, IAM, `git log -p`, log group),
+ST-10 (wrong key 401, missing secret 503 or 401), `tests/unit/secrets.test.js`
+and `tests/api/lambda.test.js`.
 
 ---
 
@@ -201,7 +220,8 @@ it. A control with no test is a claim, not a control.
 | STRIDE | Threat | Control, and the file | Test |
 |---|---|---|---|
 | **S**poofing | A stolen, guessed or expired token used as someone else | Sessions keyed by the SHA-256 of the token, expiry in Unix seconds, one message for unknown and expired. `middleware/auth.js` | `tests/unit/auth.test.js` "an unknown token answers 401 with the same message as an expired one"; ST-01, ST-02, ST-03 |
-| **S**poofing | A caller pretending to be the scheduled job | Shared key compared with `timingSafeEqual`, route closed when no key is set. `middleware/auth.js` | `tests/unit/auth.test.js` "the internal endpoint refuses a wrong or missing service key"; ST-10 |
+| **S**poofing | A caller pretending to be the scheduled job | Key from Secrets Manager compared with `timingSafeEqual`, route closed when no key is set or the secret cannot be read. The scheduled run is `source: aws.events`, which only the EventBridge rule can send. `middleware/auth.js`, `config/secrets.js`, `lambda.js` | `tests/unit/secrets.test.js`, `tests/api/lambda.test.js`; ST-10 |
+| **I**nformation disclosure | The internal key read from the Lambda settings or the EventBridge rule | Only the name `SECRET_ID` is in the environment; the value is in Secrets Manager; no key in the EventBridge input. `infra/deploy.sh` | ST-09 |
 | **T**ampering | Injection through an id: `{"$ne": null}`, `' OR 1=1` | Allow-list of letters, digits, `-`, `_`, `:`, and a type check before the pattern. Values only ever as `ExpressionAttributeValues`. `lib/validate.js`, `services/routes.js` | `tests/unit/validate.test.js` "id blocks SQL and NoSQL injection"; ST-05 |
 | **T**ampering | The client setting fields it does not own | `id`, `status`, `cancelled_date`, `stop_order` refused, not ignored. `controllers/routes.js` | `tests/api/routes.test.js` "a client-chosen id is refused rather than ignored" |
 | **T**ampering | A half-applied stop reorder leaving a gap | The whole permutation in one `TransactWriteItems`, and only one function sets `stop_order`. `services/routes.js`, `lib/resequence.js` | `tests/api/routes.test.js` "a partial list is refused and nothing moves" |
@@ -237,7 +257,7 @@ cancellation twice must produce one alert (ST-09 step 5).
 | T4 | Flooding | High | High | Low |
 | T5 | Over-permissioned function | Low | Critical | Very low |
 | T6 | Lost cancellation alert | Medium | **High (safety)** | Low |
-| T7 | Leaked secrets | Medium | Critical | Low |
+| T7 | Leaked secrets, including the internal key | Medium | Critical | Low |
 | T8 | Bot writes | Medium | Medium | Medium on Floci |
 
 ## Accepted, with reasons

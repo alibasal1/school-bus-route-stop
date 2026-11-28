@@ -23,12 +23,12 @@ resources, which start with `favorites-alerts-`.
 | Step | What |
 |---|---|
 | 1 | DynamoDB tables with their GSIs |
-| 2 | IAM role and a least-privilege policy |
-| 3 | Secrets Manager, only if a Turnstile key is set |
+| 2 | Secrets Manager: always creates or updates `route-stop/app` (INTERNAL_API_KEY, and the Turnstile key if set) |
+| 3 | IAM role and a least-privilege policy (includes reading that one secret) |
 | 4 | `npm run zip` builds the deployment package |
 | 5 | Lambda `route-stop-api`, Node 20 |
 | 6 | API Gateway `route-stop-http-api`, throttling 10 rps burst 20 |
-| 7 | EventBridge daily rule for trip generation |
+| 7 | EventBridge daily rule for trip generation (input has no key) |
 | 8 | CloudWatch log group, SECURITY metric filter, alarm |
 
 It prints the API address at the end.
@@ -117,8 +117,10 @@ access comes from the IAM role rather than a credential:
 | `CORS_ORIGINS` | `http://localhost:5173` by default |
 | `AWS_ENDPOINT_URL` | points the SDK at Floci |
 | `ALERTS_QUEUE_URL` | Ali's queue |
-| `INTERNAL_API_KEY` | generated if not supplied; opens `/api/internal/*` |
-| `SECRET_ID` | only when a Turnstile key was configured |
+| `SECRET_ID` | `route-stop/app`, only the name. The Lambda reads `INTERNAL_API_KEY` from it at cold start |
+
+`INTERNAL_API_KEY` is not in the environment. It lives only in the secret. If you
+set it before running the script, that value is stored; if not, a random one is made.
 
 `.env` is for local runs only and is in `.gitignore`. Never commit it.
 
